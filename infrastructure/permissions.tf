@@ -189,6 +189,14 @@ resource "google_project_iam_member" "plan_wif_viewer" {
 # holds roles/editor -- so a malicious dependency's install script would run
 # with near-full project access. This account can only do what a build needs:
 # read the source archive, push the built image, write build logs.
+#
+# There is deliberately no grant ON this account to the Cloud Build service
+# agent. For a build account in the same project, the token permission Cloud
+# Build needs (iam.serviceAccounts.getAccessToken) comes from the agent's own
+# roles/cloudbuild.serviceAgent project grant. Only if that default grant has
+# been removed, or the account lives in another project, does the agent need
+# roles/iam.serviceAccountTokenCreator on it.
+# https://cloud.google.com/build/docs/securing-builds/configure-user-specified-service-accounts
 # ---------------------------------------------------------------------------
 resource "google_service_account" "function_build" {
   account_id   = "cf-template-build"
