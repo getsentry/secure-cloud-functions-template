@@ -65,8 +65,12 @@ resource "google_storage_bucket" "tf-state" {
   depends_on = [google_project_service.services]
 }
 
-# SECURITY: only the apply identity may WRITE state, and this binding is
-# authoritative so nothing can pick up write access out of band.
+# SECURITY: of the two CI identities, only apply may WRITE state. The binding
+# is authoritative for roles/storage.objectUser, so no one else holds that
+# role on this bucket. It does not cover other routes to write access --
+# project-level storage roles, or the legacy projectEditor/projectOwner
+# bindings GCS adds to new buckets -- so keep basic Editor/Owner grants in this
+# project to the humans who administer it.
 #
 # The plan identity is deliberately absent. `terraform plan` executes
 # attacker-controllable config from pull requests -- a `data "external"` block

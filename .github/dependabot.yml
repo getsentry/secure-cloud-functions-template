@@ -18,3 +18,29 @@ updates:
     labels:
       - "dependencies"
       - "terraform"
+
+  # Python dependencies of deployed functions and Cloud Run services. These
+  # ship to production, so they need updates at least as much as the tooling
+  # above. `directories` takes globs; examples/ is included so the copy-from
+  # templates do not rot.
+  - package-ecosystem: "pip"
+    directories:
+      - "/functions/*"
+      - "/cloudruns/*"
+      - "/examples/*"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "python"
+
+  # Base images in Cloud Run Dockerfiles.
+  - package-ecosystem: "docker"
+    directories:
+      - "/cloudruns/*"
+      - "/examples/*"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+      - "docker"

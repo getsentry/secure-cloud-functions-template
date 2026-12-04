@@ -4,6 +4,7 @@
 variable "project" {}
 variable "region" {}
 variable "staging_bucket" {}
+variable "build_service_account" {}
 variable "secret_ids" {}
 variable "local_variables" {}
 variable "owner" {}
@@ -121,6 +122,8 @@ module "cloud_function_gen2" {
   staging_bucket = var.staging_bucket
   secret_ids     = var.secret_ids
   owner          = var.owner
+
+  build_service_account = var.build_service_account
 
   depends_on = [terraform_data.config_validation]
 }

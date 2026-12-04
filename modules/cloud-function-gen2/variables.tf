@@ -8,6 +8,11 @@ variable "staging_bucket" {
   description = "Bucket that the zipped source is uploaded to. Passed in from the infrastructure module rather than rebuilt from the project name, so there is a real dependency edge on the bucket existing."
 }
 
+variable "build_service_account" {
+  type        = string
+  description = "Resource name (projects/<project>/serviceAccounts/<email>) of the service account Cloud Build runs as when building this function. Passed in from the infrastructure module so builds never fall back to the default compute service account."
+}
+
 variable "secret_ids" {
   type        = map(string)
   description = "Map of secret name to secret id, from the secrets module"
@@ -134,7 +139,7 @@ variable "ingress_settings" {
 }
 
 variable "files_to_exclude" {
-  description = "Files in the function directory that should not be shipped in the deployment archive"
+  description = "Files in the function directory that should not be shipped in the deployment archive. The archive lands in the staging bucket and inside the function's container, so local credentials (.env), virtualenvs and VCS data must never be in it."
   type        = list(string)
   default = [
     "terraform.yaml",
@@ -142,6 +147,19 @@ variable "files_to_exclude" {
     "README.md",
     "readme.md",
     ".DS_Store",
+    # Local secrets and credentials.
+    ".env",
+    ".env.*",
+    "**/.env",
+    "**/.env.*",
+    # Local environments, caches and VCS data.
+    ".venv/**",
+    "venv/**",
+    ".git/**",
+    "__pycache__/**",
+    "**/__pycache__/**",
+    "**/*.pyc",
+    ".pytest_cache/**",
   ]
 }
 

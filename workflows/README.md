@@ -94,7 +94,8 @@ Everything the workflow can do comes from its `terraform.yaml`:
 - `functions:` → `cloudfunctions.invoker` **and** `run.invoker` on each named
   function (gen2 functions are Cloud Run underneath, so an OIDC call needs both)
 - `cloudruns:` → `run.invoker` on each named service
-- `bucket:` → `storage.objectViewer` on each named bucket
+- `bucket:` → `storage.objectViewer` on each named bucket. The Terraform state
+  and function staging buckets are rejected at plan time.
 - `workflow:` → project-wide `roles/workflows.invoker`
 
 **A function called from `workflow.yaml` but missing from `functions:` fails at

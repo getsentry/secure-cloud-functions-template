@@ -31,3 +31,8 @@ output "image_registry" {
   description = "Artifact Registry path Cloud Run images are pushed to and pulled from."
   value       = "${var.region}-docker.pkg.dev/${var.project}/${google_artifact_registry_repository.cloud_run.repository_id}"
 }
+
+output "function_build_sa" {
+  description = "Resource name of the service account Cloud Function builds run as."
+  value       = google_service_account.function_build.id
+}

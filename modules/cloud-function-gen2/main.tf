@@ -70,8 +70,11 @@ resource "google_cloudfunctions2_function" "function" {
   }
 
   build_config {
-    runtime           = var.runtime
-    entry_point       = var.function_entrypoint
+    runtime     = var.runtime
+    entry_point = var.function_entrypoint
+    # Build as a dedicated, narrowly-scoped account rather than the default
+    # compute SA (roles/editor on most projects). See infrastructure/permissions.tf.
+    service_account   = var.build_service_account
     docker_repository = "projects/${var.project}/locations/${var.location}/repositories/gcf-artifacts"
     source {
       storage_source {

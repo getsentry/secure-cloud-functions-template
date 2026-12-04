@@ -12,8 +12,9 @@ sed -i '' 's/^name: .*/name: my-function/' functions/my-function/terraform.yaml
 ```
 
 1. Put your code in the folder (`main.py`, `requirements.txt`, …). Everything in
-   it is zipped and deployed except `terraform.yaml`, `main.tf`, `README.md` and
-   `.DS_Store`.
+   it is zipped and deployed except `terraform.yaml`, `main.tf`, `README.md`,
+   `.DS_Store`, `.env*` files, `.venv/`, `venv/`, `.git/`, `__pycache__/` and
+   `*.pyc`.
 2. Make sure `function_entrypoint` matches the function name in your code.
 3. Add a `README.md` explaining what it does.
 4. Open a PR and read the plan.

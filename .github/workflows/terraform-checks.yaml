@@ -3,8 +3,9 @@ name: Terraform Checks
 # Static analysis only: no credentials, no state access. Safe on untrusted PR
 # code, and gates plan/apply so mistakes fail in seconds rather than after auth.
 #
-# Terraform, tflint and tfsec are all installed by pinned actions below -- the
-# GitHub-hosted runner images no longer ship Terraform. `sbin/check` runs the
+# Terraform, tflint and tfsec are all installed by pinned actions below, at
+# pinned tool versions -- the GitHub-hosted runner images no longer ship
+# Terraform. `sbin/check` runs the
 # same set locally.
 on:
   workflow_call:
@@ -18,13 +19,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing here pushes, so do not leave the job token in .git/config
+          # where later steps (and, on PRs, untrusted code) could read it.
+          persist-credentials: false
 
       # The wrapper is off so `terraform version -json` below pipes clean JSON;
       # it exists only to expose stdout as step outputs, which nothing here uses.
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
-          # Keep in step with required_version in main.tf.
-          terraform_version: ">=1.5.0 <2.0.0"
+          # An exact version, not a range: a range installs whatever was
+          # released most recently, so a bad or compromised release would reach
+          # CI with no commit. Bump deliberately, and keep it inside
+          # required_version in main.tf.
+          terraform_version: "1.14.4"
           terraform_wrapper: false
 
       - name: terraform version
@@ -110,4 +118,9 @@ jobs:
       - name: tfsec
         uses: aquasecurity/tfsec-action@b466648d6e39e7c75324f25d83891162a721f2d6 # v1.0.3
         with:
+          # The action's default is `latest`, which would pull a new scanner
+          # binary on every run despite the action itself being SHA-pinned.
+          # Must be an exact release tag of aquasecurity/tfsec, "v" included.
+          # The action verifies the download against the release's checksums.
+          version: v1.28.14
           soft_fail: false

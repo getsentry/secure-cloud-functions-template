@@ -48,6 +48,9 @@ cloud-run:
 ```
 
 The build is then skipped for that service and no `Dockerfile` is required.
+The image must be pinned to a digest (`...@sha256:...`) or a specific tag;
+`:latest` and untagged images fail the plan, because they can change without a
+commit.
 
 > The plan on a PR shows the image tagged with the **PR head** commit, while the
 > apply on main uses the **merge** commit. The tag in a plan is therefore

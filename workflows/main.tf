@@ -9,6 +9,9 @@ variable "owner" {}
 variable "function_names" {}
 variable "cloudrun_names" {}
 variable "topic_names" {}
+# Buckets a workflow must never be granted read on: Terraform state (resource
+# inventory and IAM for the whole project) and the function source archives.
+variable "protected_buckets" {}
 
 locals {
   terraform_files = fileset(path.module, "*/terraform.yaml")
@@ -26,9 +29,10 @@ locals {
   triggers = { for d, c in local.configs : d => c if contains(keys(c), "workflow-trigger") }
 
   # Names this config references that do not exist, per list.
-  unknown_functions = { for d, c in local.configs : d => setsubtract(toset(try(c["functions"], [])), var.function_names) }
-  unknown_cloudruns = { for d, c in local.configs : d => setsubtract(toset(try(c["cloudruns"], [])), var.cloudrun_names) }
-  unknown_workflows = { for d, c in local.configs : d => setsubtract(toset(try(c["workflow"], [])), toset(keys(local.configs))) }
+  unknown_functions     = { for d, c in local.configs : d => setsubtract(toset(try(c["functions"], [])), var.function_names) }
+  unknown_cloudruns     = { for d, c in local.configs : d => setsubtract(toset(try(c["cloudruns"], [])), var.cloudrun_names) }
+  protected_bucket_refs = { for d, c in local.configs : d => setintersection(toset(try(c["bucket"], [])), toset(var.protected_buckets)) }
+  unknown_workflows     = { for d, c in local.configs : d => setsubtract(toset(try(c["workflow"], [])), toset(keys(local.configs))) }
 }
 
 resource "terraform_data" "config_validation" {
@@ -69,6 +73,11 @@ resource "terraform_data" "config_validation" {
     precondition {
       condition     = length(local.unknown_workflows[each.key]) == 0
       error_message = "workflows/${each.key}/terraform.yaml lists workflow(s) that are not in workflows/: ${join(", ", local.unknown_workflows[each.key])}. Known workflows: ${join(", ", sort(keys(local.configs)))}."
+    }
+
+    precondition {
+      condition     = length(local.protected_bucket_refs[each.key]) == 0
+      error_message = "workflows/${each.key}/terraform.yaml lists protected bucket(s) under `bucket`: ${join(", ", local.protected_bucket_refs[each.key])}. Workflows may not read the Terraform state or function staging buckets."
     }
 
     precondition {

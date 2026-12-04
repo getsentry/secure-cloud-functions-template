@@ -9,8 +9,13 @@
 #   2. writes terraform.tfvars
 #   3. rewrites the backend bucket in main.tf
 #   4. runs terraform init and imports the state + staging buckets
-#   5. rewrites the auth inputs in both GitHub Actions workflows from
-#      `terraform output`, so you never hand-copy a service account email
+#   5. rewrites the auth inputs in both GitHub Actions workflows, so you never
+#      hand-edit a service account email
+#
+# Deployment identity: the default is to REUSE an existing workload identity
+# pool by supplying a service account that already has access to it ("BYO"
+# mode). Creating a new pool is possible but has to be confirmed explicitly --
+# a pool is standing federated-auth infrastructure, not a convenience.
 #
 # Safe to re-run: every step checks current state before changing anything.
 
@@ -67,6 +72,22 @@ ask() { # ask <prompt> <default> <varname>
   printf -v "$__var" '%s' "$reply"
 }
 
+ask_optional() { # ask_optional <prompt> <default> <varname> -- empty is allowed
+  local prompt="$1" default="${2:-}" __var="$3" reply
+  if [[ -n "$default" ]]; then
+    read -r -p "  $prompt [$default]: " reply
+    reply="${reply:-$default}"
+  else
+    read -r -p "  $prompt: " reply
+  fi
+  printf -v "$__var" '%s' "$reply"
+}
+
+# Current value of a quoted string setting in terraform.tfvars, or empty.
+tfvar() {
+  sed -nE 's/^[[:space:]]*'"$1"'[[:space:]]*=[[:space:]]*"([^"]*)".*$/\1/p' "$TOP/terraform.tfvars" | head -1
+}
+
 step "Project settings"
 
 GUESS_PROJECT="$(gcloud config get-value project 2>/dev/null || true)"
@@ -93,6 +114,73 @@ if [[ ! "$OWNER" =~ ^[a-z0-9_-]+$ ]]; then
   die "owner must be lowercase letters, digits, hyphens or underscores (GCP label rules). Got: $OWNER"
 fi
 
+# GitHub's numeric repository id. A repository NAME can be reused after a
+# rename, transfer or deletion; the id cannot, so workload identity pins both.
+REPO_ID=""
+if command -v gh >/dev/null 2>&1; then
+  REPO_ID="$(gh api "repos/$GITHUB_REPOSITORY" --jq .id 2>/dev/null || true)"
+fi
+[[ "$REPO_ID" =~ ^[0-9]+$ ]] || REPO_ID="$(tfvar github_repository_id)"
+if [[ "$REPO_ID" =~ ^[0-9]+$ ]]; then
+  ok "repository id $REPO_ID"
+  REPO_ID_TFVAR="\"$REPO_ID\""
+else
+  REPO_ID=""
+  REPO_ID_TFVAR="null"
+  warn "could not look up the repository id (is the gh CLI installed and logged in?)."
+  warn "workload identity will match the repository by name only. To pin the id later:"
+  warn "  gh api repos/$GITHUB_REPOSITORY --jq .id   -> github_repository_id in terraform.tfvars"
+fi
+
+step "Deployment identity"
+say "  The default is to reuse an EXISTING workload identity pool: give the email of"
+say "  a deploy service account that already has access to it (README, \"BYO"
+say "  workload identity\"). Nothing new is created in that mode."
+say ""
+say "  Leave it empty only if no shared pool is available to you. That creates a new"
+say "  pool, provider and two service accounts in $PROJECT, and you will be"
+say "  asked to confirm."
+say ""
+CURRENT_DEPLOY_SA="$(tfvar deploy_sa_email)"
+ask_optional "Existing deploy (apply) service account email" "$CURRENT_DEPLOY_SA" DEPLOY_SA
+
+BYO_PROVIDER=""
+BYO_PLAN_SA=""
+SA_RE='^[a-z0-9-]+@[a-z0-9.-]+\.iam\.gserviceaccount\.com$'
+if [[ -n "$DEPLOY_SA" ]]; then
+  [[ "$DEPLOY_SA" =~ $SA_RE ]] || die "not a service account email: $DEPLOY_SA"
+  DEPLOY_SA_TFVAR="\"$DEPLOY_SA\""
+
+  # Offer the workflows' current values as defaults only on a re-run, i.e. when
+  # terraform.tfvars was already in BYO mode. On a first run they are whatever
+  # the template shipped with, which is never right for your repo.
+  CUR_PROVIDER=""; CUR_PLAN_SA=""
+  if [[ -n "$CURRENT_DEPLOY_SA" ]]; then
+    CUR_PROVIDER="$(sed -nE 's/^[[:space:]]*workload_identity_provider:[[:space:]]*([^[:space:]#]+).*$/\1/p' "$TOP/.github/workflows/terraform-plan.yaml" | head -1)"
+    CUR_PLAN_SA="$(sed -nE 's/^[[:space:]]*service_account:[[:space:]]*([^[:space:]#]+).*$/\1/p' "$TOP/.github/workflows/terraform-plan.yaml" | head -1)"
+  fi
+  ask "Workload identity provider (projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>)" "$CUR_PROVIDER" BYO_PROVIDER
+  [[ "$BYO_PROVIDER" =~ ^projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+$ ]] \
+    || die "that is not a workload identity provider path (it must use the project NUMBER): $BYO_PROVIDER"
+
+  say ""
+  say "  terraform plan runs pull request code, so it needs its own READ-ONLY service"
+  say "  account -- never the deploy account above."
+  ask_optional "Read-only plan service account email (empty to set it later)" "$CUR_PLAN_SA" BYO_PLAN_SA
+  if [[ -n "$BYO_PLAN_SA" ]]; then
+    [[ "$BYO_PLAN_SA" =~ $SA_RE ]] || die "not a service account email: $BYO_PLAN_SA"
+    [[ "$BYO_PLAN_SA" != "$DEPLOY_SA" ]] || die "the plan account must not be the deploy account: plan executes untrusted pull request code."
+  fi
+else
+  DEPLOY_SA_TFVAR="null"
+  say ""
+  warn "No deploy service account given. This will CREATE a new workload identity"
+  warn "pool, an OIDC provider and two service accounts in $PROJECT."
+  warn "Only do this if you genuinely cannot use an existing shared pool."
+  read -r -p "  Type 'create new pool' to confirm: " CONFIRM_POOL
+  [[ "$CONFIRM_POOL" == "create new pool" ]] || die "Aborted, nothing changed. Re-run and supply a deploy service account to reuse an existing pool."
+fi
+
 STATE_BUCKET="${PROJECT}-tfstate"
 STAGING_BUCKET="${PROJECT}-cloud-function-staging"
 
@@ -101,7 +189,15 @@ say "  ${bold}Summary${off}"
 say "    project          $PROJECT ($PROJECT_NUM)"
 say "    region / zone    $REGION / $ZONE"
 say "    bucket location  $BUCKET_LOCATION"
-say "    github repo      $GITHUB_REPOSITORY"
+say "    github repo      $GITHUB_REPOSITORY (id ${REPO_ID:-not pinned})"
+if [[ -n "$DEPLOY_SA" ]]; then
+say "    identity         BYO: reuse existing pool"
+say "      deploy SA      $DEPLOY_SA"
+say "      provider       $BYO_PROVIDER"
+say "      plan SA        ${BYO_PLAN_SA:-(not set -- plan workflow left as is)}"
+else
+say "    identity         ${yellow}NEW workload identity pool + 2 service accounts${off}"
+fi
 say "    owner            $OWNER"
 say "    state bucket     gs://$STATE_BUCKET"
 say ""
@@ -147,6 +243,8 @@ values = {
     "zone":              '"$ZONE"',
     "bucket_location":   '"$BUCKET_LOCATION"',
     "github_repository": '"$GITHUB_REPOSITORY"',
+    "github_repository_id": '$REPO_ID_TFVAR',
+    "deploy_sa_email":   '$DEPLOY_SA_TFVAR',
     "owner":             '"$OWNER"',
 }
 src = open(path).read()
@@ -189,10 +287,11 @@ import_if_absent() { # import_if_absent <address> <id> <label>
 import_if_absent 'module.infrastructure.google_storage_bucket.tf-state' "$PROJECT/$STATE_BUCKET" "state bucket"
 import_if_absent 'module.infrastructure.google_storage_bucket.staging_bucket' "$PROJECT/$STAGING_BUCKET" "staging bucket"
 
-step "Creating service accounts and workload identity"
+step "Creating the deployment roles and supporting infrastructure"
 say "  This apply creates project-level IAM, so it must run as a principal with"
 say "  roles/owner or roles/resourcemanager.projectIamAdmin -- that is you, right"
-say "  now, not the CI service accounts (they deliberately cannot grant IAM)."
+say "  now, not the CI service accounts. (The apply account may only grant three"
+say "  low-privilege runtime roles; everything in infrastructure/ needs an admin.)"
 say ""
 say "  On a brand-new project this often fails partway through while the ~37 APIs"
 say "  finish enabling. That is expected. Wait 15 minutes and re-run this script,"
@@ -206,9 +305,16 @@ else
 fi
 
 step "Wiring the GitHub Actions workflows"
-WIF_PROVIDER="$(terraform output -raw workload_identity_provider 2>/dev/null || true)"
-APPLY_SA="$(terraform output -raw apply_service_account 2>/dev/null || true)"
-PLAN_SA="$(terraform output -raw plan_service_account 2>/dev/null || true)"
+if [[ -n "$DEPLOY_SA" ]]; then
+  # BYO: the pool, provider and accounts live outside this repo's state.
+  WIF_PROVIDER="$BYO_PROVIDER"
+  APPLY_SA="$DEPLOY_SA"
+  PLAN_SA="$BYO_PLAN_SA"
+else
+  WIF_PROVIDER="$(terraform output -raw workload_identity_provider 2>/dev/null || true)"
+  APPLY_SA="$(terraform output -raw apply_service_account 2>/dev/null || true)"
+  PLAN_SA="$(terraform output -raw plan_service_account 2>/dev/null || true)"
+fi
 
 if [[ -z "$WIF_PROVIDER" || "$WIF_PROVIDER" == "null" ]]; then
   warn "workload identity provider not in state yet -- finish 'terraform apply', then re-run this script."
@@ -229,7 +335,11 @@ for path, sa in targets.items():
     print(f"  updated {path.rsplit('/', 1)[-1]}")
 PY
   ok "workflows point at $WIF_PROVIDER"
-  [[ -n "$PLAN_SA" && "$PLAN_SA" != "null" ]] || warn "BYO mode: set the plan workflow's service_account to your own read-only account."
+  if [[ -z "$PLAN_SA" || "$PLAN_SA" == "null" ]]; then
+    warn "the plan workflow's service_account was NOT updated. Re-run this script with a"
+    warn "read-only plan account before opening a pull request. Do not point it at the"
+    warn "deploy account: plan executes untrusted pull request code."
+  fi
 fi
 
 step "Remaining manual steps"
@@ -241,13 +351,16 @@ cat <<EOF
        - add ${bold}Required reviewers${off}
        - set ${bold}Deployment branches${off} to "Selected branches" -> main
 
-     This is not cosmetic. The apply service account can only be impersonated
-     by a token whose subject is
+     This is the human approval gate in front of every apply. The apply
+     service account can only be impersonated by a token whose subject is
        repo:$GITHUB_REPOSITORY:environment:production
      If the environment does not exist, GitHub creates it on first use with no
-     protection and a default policy of "all branches" -- at which point any
-     pull request branch can declare 'environment: production' and mint the
-     privileged token. Do this before you merge anything.
+     reviewers and a policy of "all branches". The workload identity provider
+     this template creates refuses that subject from any ref but
+     refs/heads/main, so a pull request still cannot mint the privileged token
+     -- but nothing would then stand between a merge and an apply. In BYO mode
+     that IAM backstop is only there if your shared pool enforces it, so the
+     branch rule is the control. Do this before you merge anything.
 
   2. Commit and push:
        git add -A && git commit -m "bootstrap: configure for $PROJECT"
