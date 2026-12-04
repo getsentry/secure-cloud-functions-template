@@ -183,6 +183,12 @@ your summary. The default (auth required) is deliberate.
   these move or recreate resources.
 - Removing a name from `secrets`.
 - Editing `.github/workflows/`.
+- Creating a new workload identity pool. Do **not** let this template create one
+  by default: leaving `deploy_sa_email = null` in `terraform.tfvars` makes the
+  apply create a new WIF pool, provider and service accounts. Default to BYO mode
+  — set `deploy_sa_email` so the existing pool is reused (see the "BYO workload
+  identity" section of the README) — and only leave it `null` to create a new
+  pool if the user explicitly asks.
 
 ## Verifying your work
 
