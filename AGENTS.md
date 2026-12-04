@@ -171,6 +171,17 @@ your summary. The default (auth required) is deliberate.
   folder is added.
 - `roles/iam.serviceAccountUser` project-wide on the apply SA — see the comment
   in `infrastructure/permissions.tf` for why it can't be narrower.
+- The plan SA has **no** `roles/viewer`, only a custom metadata role. A 403
+  during plan after adding a new resource type means that role needs the type's
+  `get` permission — add it there. Do not grant `roles/viewer`.
+- The apply SA holds `roles/resourcemanager.projectIamAdmin` under an IAM
+  Condition limiting it to three runtime roles. Do not widen the list or drop
+  the condition to make an apply pass; a project-IAM change outside that list
+  belongs in an admin-run apply.
+- The workload identity `attribute_condition` refuses the `production` subject
+  from any ref but `refs/heads/main`. Do not simplify it.
+- `build_config.service_account` on functions points at a dedicated build SA.
+  Removing it makes builds run as the default compute SA.
 - The loaders use `try(merge(x), {})` rather than a conditional — the
   conditional fails type-checking.
 
@@ -193,7 +204,9 @@ that lets GitHub mint GCP credentials. Creating a duplicate when a shared pool
 already exists is a security and sprawl problem, not a convenience.
 
 The template creates a new pool, provider and service accounts **only** when
-`deploy_sa_email = null` in `terraform.tfvars`. So:
+`deploy_sa_email = null` in `terraform.tfvars`. `sbin/bootstrap` asks for a
+deploy service account first and requires a typed confirmation to proceed
+without one. So:
 
 - **Always default to BYO mode.** Set `deploy_sa_email` to a service account that
   is already granted access to the existing shared pool (see the "BYO workload

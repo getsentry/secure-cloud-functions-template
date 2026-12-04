@@ -1,13 +1,14 @@
 module "infrastructure" {
   source = "./infrastructure"
 
-  project           = var.project
-  project_num       = var.project_num
-  region            = var.region
-  bucket_location   = var.bucket_location
-  deploy_sa_email   = var.deploy_sa_email
-  github_repository = var.github_repository
-  owner             = var.owner
+  project              = var.project
+  project_num          = var.project_num
+  region               = var.region
+  bucket_location      = var.bucket_location
+  deploy_sa_email      = var.deploy_sa_email
+  github_repository    = var.github_repository
+  github_repository_id = var.github_repository_id
+  owner                = var.owner
 }
 
 module "secrets" {
@@ -30,6 +31,8 @@ module "functions" {
   secret_ids      = module.secrets.secret_ids
   local_variables = local.local_variables
   owner           = var.owner
+
+  build_service_account = module.infrastructure.function_build_sa
 
   depends_on = [
     module.infrastructure
@@ -87,6 +90,11 @@ module "workflows" {
   function_names = module.functions.function_names
   cloudrun_names = module.cloudruns.service_names
   topic_names    = module.pubsubs.topic_names
+
+  protected_buckets = [
+    module.infrastructure.state_bucket_name,
+    module.infrastructure.staging_bucket_name,
+  ]
 
   depends_on = [
     module.infrastructure

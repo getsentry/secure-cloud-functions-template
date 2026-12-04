@@ -21,6 +21,12 @@ bucket_location = "US"
 # Tokens from any other repository are rejected at the provider level.
 github_repository = "getsentry/secure-cloud-functions-template"
 
+# GitHub's immutable numeric id for that repo, as a string. Optional but
+# recommended: a repository NAME can be reused after a rename or deletion, the
+# id cannot. `sbin/bootstrap` fills this in when the `gh` CLI is available, or:
+#   gh api repos/<owner>/<repo> --jq .id
+github_repository_id = null
+
 # Owning team. Applied as the `owner` label on every resource.
 # Must be a valid GCP label value: lowercase, no spaces.
 owner = "team-security"
@@ -39,7 +45,12 @@ secrets = [
 # `project`, `region`, `zone` and `owner` are always available already.
 template_variables = {}
 
-# Bring-your-own service account for `terraform apply`. Leave null to have this
-# template create its own workload identity pool and service accounts.
-# Sentry employees: see the "BYO workload identity" section of the README.
+# The service account `terraform apply` runs as. THE DEFAULT IS TO SET THIS to
+# an account that already has access to an existing, shared workload identity
+# pool (README, "BYO workload identity") -- nothing new is created that way.
+#
+# null makes this template create its own pool, provider and service accounts.
+# That is standing federated-auth infrastructure; only leave it null if you
+# genuinely cannot use a shared pool. `sbin/bootstrap` asks, and makes you
+# confirm before choosing null.
 deploy_sa_email = null

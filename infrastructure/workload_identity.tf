@@ -57,7 +57,28 @@ resource "google_iam_workload_identity_pool_provider" "gha_terraform_checker_pro
     "attribute.ref"        = "assertion.ref"
   }
 
-  attribute_condition = "assertion.repository == '${var.github_repository}'"
+  # Three clauses, all enforced by GCP before any service account binding is
+  # even considered:
+  #
+  #   1. The token comes from this repository, by name.
+  #   2. If github_repository_id is set, also by GitHub's immutable numeric id.
+  #      A name can be reused after a rename, transfer or deletion; the id
+  #      cannot, so this closes the "someone re-registers the old name" hole.
+  #   3. A token carrying the `production` environment subject -- the only one
+  #      the apply SA trusts -- is accepted ONLY from refs/heads/main.
+  #
+  # Clause 3 is the backstop for the GitHub-side setup. If the `production`
+  # environment is missing or has no deployment-branch rule, GitHub lets any
+  # branch declare it; without this clause a pull request could then mint the
+  # privileged token. With it, the exchange is refused here regardless of how
+  # the environment is configured. The environment (and its required
+  # reviewers) is still worth creating -- it is the human approval gate -- but
+  # the plan/apply split no longer depends on it.
+  attribute_condition = join(" && ", compact([
+    "assertion.repository == '${var.github_repository}'",
+    var.github_repository_id != null ? "assertion.repository_id == '${var.github_repository_id}'" : "",
+    "(assertion.sub != 'repo:${var.github_repository}:environment:production' || assertion.ref == 'refs/heads/main')",
+  ]))
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
@@ -71,8 +92,10 @@ resource "google_iam_workload_identity_pool_provider" "gha_terraform_checker_pro
 # Pinned to the `production` environment SUBJECT, not the git ref, which enforces
 # the human approval gate at the IAM layer: a token only carries
 # `...:environment:production` if its job declares `environment: production`, so
-# no other main-triggered workflow can mint this one. Requires the environment to
-# have a main-only deployment branch rule -- see README.
+# no other main-triggered workflow can mint this one. The provider's
+# attribute_condition above additionally refuses that subject from any ref but
+# refs/heads/main, so a missing deployment-branch rule on the environment does
+# not open this binding to pull request branches.
 resource "google_service_account_iam_member" "gha_apply_workload_identity_user" {
   count = var.deploy_sa_email != null ? 0 : 1
 

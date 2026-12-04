@@ -183,3 +183,76 @@ terraform apply     # as an admin principal, see step 7
 Once every repo using this template has applied successfully, the `moved` blocks
 in `infrastructure/moved.tf` and `modules/cloud-workflow/moved.tf` can be
 deleted.
+
+---
+
+## Security hardening round
+
+Everything in this section lives in `infrastructure/`, so **the apply must be run
+by a human admin** (`roles/owner` or `roles/resourcemanager.projectIamAdmin`),
+not CI. Read the plan first; it should contain only the changes listed here.
+
+### Plan identity loses `roles/viewer`
+
+`gha-cf-tf-plan` now gets a custom role, `cfTemplatePlanReader`, holding only
+the `get` permissions Terraform needs to refresh this template's resources. The
+plan shows `roles/viewer` and the old `cfTemplatePlanBucketReader` role being
+removed and the new role added.
+
+If your repo manages resource types beyond the template's, the next PR plan
+fails with a 403 naming the missing permission. Add it to
+`tf_plan_reader` in `infrastructure/permissions.tf`; do not put `roles/viewer`
+back. In BYO mode nothing changes here -- your plan account is yours to scope.
+
+### Apply identity gains the roles it was missing
+
+`roles/cloudfunctions.developer` becomes `roles/cloudfunctions.admin`, and
+`roles/run.admin`, `roles/cloudscheduler.admin`, `roles/workflows.editor` and
+`roles/eventarc.developer` are added. It also gains
+`roles/resourcemanager.projectIamAdmin` **with an IAM Condition** restricting it
+to granting `roles/logging.logWriter`, `roles/workflows.invoker` and
+`roles/eventarc.eventReceiver`. If you had granted the apply SA broader roles by
+hand to get deploys working (`roles/owner`, `roles/editor`, an unconditioned
+IAM admin role), remove them after this apply.
+
+### Workload identity condition is stricter
+
+The provider's `attribute_condition` now refuses the `production` environment
+subject from any ref other than `refs/heads/main`. No action unless you apply
+from a differently-named default branch, in which case change the ref in
+`infrastructure/workload_identity.tf` and the branch in the apply workflow
+together.
+
+Optionally set `github_repository_id` in `terraform.tfvars` to also pin GitHub's
+numeric repository id:
+
+```bash
+gh api repos/<owner>/<repo> --jq .id
+```
+
+### Cloud Function builds use a dedicated service account
+
+A new `cf-template-build` service account is created and every function's
+`build_config.service_account` is set to it. The plan shows an in-place update
+on each function, which triggers a rebuild. If a build fails with a permission
+error, the build account is missing a role your build needs (for example read
+access to a private Artifact Registry Python repository) -- grant it to
+`cf-template-build`, not to the default compute service account.
+
+### Smaller changes
+
+- **Secret Manager Data Access audit logs** are enabled
+  (`google_project_iam_audit_config`, authoritative for
+  `secretmanager.googleapis.com` only). If you already configure audit logs for
+  that service elsewhere, reconcile the two.
+- **Explicit Cloud Run `image:` values must be pinned** to a digest or a
+  specific tag. A service using `:latest` or no tag now fails the plan.
+- **Workflows cannot list the state or staging bucket** under `bucket:`.
+- **Function archives exclude** `.env*`, `.venv/`, `venv/`, `.git/`,
+  `__pycache__/` and `*.pyc`. A function that had any of these in its folder
+  gets a new source hash and redeploys once.
+- **CI** pins Terraform and tfsec to exact versions and checks out without
+  persisting the job token. Take the new workflow files, then re-run
+  `sbin/bootstrap` to restore your auth values.
+- **`sbin/bootstrap`** now asks for an existing deploy service account first and
+  requires a typed confirmation to create a new workload identity pool.

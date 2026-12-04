@@ -68,6 +68,21 @@ resource "terraform_data" "config_validation" {
       error_message = "cloudruns/${each.key}/ has no Dockerfile. Add one, or set `image:` in terraform.yaml to deploy an image you build elsewhere."
     }
 
+    # An explicit image bypasses the CI build, so nothing else guarantees it is
+    # immutable. A floating tag (or none, which means `latest`) lets whoever
+    # can push to that registry change what runs here without a commit, a
+    # review or a Terraform diff.
+    precondition {
+      condition = try(local.run_cfg[each.key]["image"], null) == null || (
+        can(regex("@sha256:[0-9a-f]{64}$", tostring(local.run_cfg[each.key]["image"])))
+        || (
+          can(regex(":[A-Za-z0-9_][A-Za-z0-9_.-]*$", tostring(local.run_cfg[each.key]["image"])))
+          && !can(regex(":latest$", tostring(local.run_cfg[each.key]["image"])))
+        )
+      )
+      error_message = "cloudruns/${each.key}/terraform.yaml sets `image:` without a pinned version. Use a digest (repo/name@sha256:...) or a specific tag; `:latest` and untagged images are rejected because they can change without a commit."
+    }
+
     precondition {
       condition     = length(setsubtract(keys(each.value), local.allowed_top_keys)) == 0
       error_message = "cloudruns/${each.key}/terraform.yaml has unknown top-level key(s): ${join(", ", setsubtract(keys(each.value), local.allowed_top_keys))}. Valid keys: ${join(", ", local.allowed_top_keys)}."

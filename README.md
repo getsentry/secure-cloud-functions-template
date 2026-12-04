@@ -27,11 +27,25 @@ gcloud auth login && gcloud auth application-default login
 sbin/bootstrap
 ```
 
-It asks for your project, region, bucket location, GitHub repo and owning team,
-then handles the setup that used to be a manual checklist: creating the state bucket, writing
-`terraform.tfvars`, pointing the backend at your bucket, running
-`terraform init`, importing the buckets, and rewriting the two GitHub Actions
-workflows with your real workload-identity provider and service account emails.
+It asks for your project, region, bucket location, GitHub repo, owning team and
+deployment identity, then handles the setup that used to be a manual checklist:
+creating the state bucket, writing `terraform.tfvars`, pointing the backend at
+your bucket, running `terraform init`, importing the buckets, and rewriting the
+two GitHub Actions workflows with your workload-identity provider and service
+account emails.
+
+**Deployment identity: reuse an existing pool by default.** The script asks for
+a deploy service account that already has access to a shared workload identity
+pool, plus that pool's provider path and a separate read-only account for plan
+— see [BYO workload identity](#byo-workload-identity-provider-and-service-account).
+Leaving it empty creates a new pool, provider and two service accounts in your
+project, and the script makes you type a confirmation first. Only do that if no
+shared pool is available to you.
+
+**Use a project dedicated to this repo.** The deploy identity can run code as
+any service account in the project and manage IAM on its secrets and buckets
+(see [Security design](#security-design)), so anything else living in the
+project is inside its blast radius.
 
 It is safe to re-run — every step checks the current state before changing
 anything. It enables the ~37 required APIs first and waits for them, so the
@@ -43,10 +57,10 @@ first `apply` no longer races them.
 **Settings > Environments > New environment**, create `production` and add:
 
 - **Required reviewers** — so a human approves before the privileged service
-  account is used.
+  account is used. Enable **Prevent self-review** too.
 - **Deployment branches** — "Selected branches", limited to `main`.
 
-This is load-bearing, not cosmetic. See
+This is the approval gate in front of every apply. See
 [Why `production` is required](#why-production-is-required).
 
 ### 3. Commit and push
@@ -161,7 +175,11 @@ Both are gated behind [static checks](.github/workflows/terraform-checks.yaml) �
 a Terraform version check, a check that no `CHANGEME` placeholders remain,
 `fmt`, `validate` (with `-backend=false`), tflint (config in
 [.tflint.hcl](.tflint.hcl)) and tfsec — which need no credentials and fail in
-seconds. `sbin/check` runs the same set locally. The few tfsec findings the
+seconds. Every action is pinned to a commit SHA and every tool (Terraform,
+tflint, tfsec) to an exact version, so nothing new reaches CI without a commit;
+Dependabot proposes the action bumps, and the tool versions in
+[terraform-checks.yaml](.github/workflows/terraform-checks.yaml) are bumped by
+hand. `sbin/check` runs the same set locally. The few tfsec findings the
 design accepts on purpose (the apply SA's `*.admin` roles, project-wide
 `serviceAccountUser`, Google-managed bucket encryption) are suppressed inline
 with a `#tfsec:ignore` comment stating why, so a new finding is always a real
@@ -194,19 +212,45 @@ on pull requests and therefore executes attacker-controllable configuration —
 a `data "external"` block or a custom provider runs arbitrary code during
 `plan`, with whatever credentials the job holds.
 
-- **`gha-cf-tf-plan`** — read-only, used by the plan workflow. It gets
-  `roles/viewer`, `roles/iam.securityReviewer` (IAM-policy reads),
-  `roles/iam.workloadIdentityPoolViewer`, a custom role for
-  `storage.buckets.get`, **read-only** access to the state bucket, and object
-  read on the staging bucket only. It cannot write resources, cannot read secret
-  values, and cannot read object contents of other buckets (e.g. Pub/Sub sinks).
+- **`gha-cf-tf-plan`** — read-only, used by the plan workflow. Anyone who can
+  push a branch can run code as this identity with no review, so it is scoped
+  to **metadata only**: a custom role (`cfTemplatePlanReader`) holding just the
+  `get` calls Terraform makes to refresh the resource types this template
+  manages, `roles/iam.securityReviewer` (list and IAM-policy reads),
+  `roles/iam.workloadIdentityPoolViewer`, **read-only** access to the state
+  bucket, and object read on the staging bucket. It deliberately does **not**
+  hold `roles/viewer`, which would expose logs, function source, datastore and
+  BigQuery data, and (through GCS's legacy `projectViewer` bindings) bucket
+  contents. It cannot write resources or read secret values. If you add a new
+  resource type to `modules/`, add its `get` permission to that role or plan
+  fails with a 403 naming it.
 - **`gha-cloud-functions-deployment`** — privileged, used by the apply workflow.
-  Holds **no** `secretmanager.secretAccessor`: secret *management* (create, set
-  IAM) is granted through a narrow custom role that cannot read values. It does
-  hold project-wide `roles/iam.serviceAccountUser` so it can `actAs` the
-  per-resource runtime SAs it deploys — see the NOTE in
-  [infrastructure/permissions.tf](infrastructure/permissions.tf) for why that
-  can't be scoped tighter and what the locked-down alternative costs.
+  It holds the admin/developer roles for the services this template deploys,
+  project-wide `roles/iam.serviceAccountUser` so it can `actAs` the per-resource
+  runtime SAs, and a custom role for secret *management* (create, set IAM)
+  without `secretmanager.secretAccessor`. See the notes in
+  [infrastructure/permissions.tf](infrastructure/permissions.tf) for why
+  `serviceAccountUser` can't be scoped tighter.
+
+**What the apply identity can and cannot do.** It cannot read a secret value
+with its own credentials, and it cannot grant itself arbitrary roles. But it is
+a deployer: it can create a service account, give that account access to any
+secret, and deploy code that runs as it — or as any other service account in
+the project. So a compromised apply run *can* reach every secret and bucket in
+the project, just not in one step. Withholding `secretAccessor` is defence in
+depth, not a boundary. The boundaries are the `production` approval gate, the
+workload identity condition, and **keeping this template in a project dedicated
+to it**.
+
+**Project-level IAM is delegated narrowly.** Each function and Cloud Run
+service needs a project-level `roles/logging.logWriter` binding for its runtime
+SA, so CI must be able to change project IAM a little. The apply SA holds
+`roles/resourcemanager.projectIamAdmin` under an
+[IAM Condition](https://cloud.google.com/iam/docs/setting-limits-on-granting-roles)
+that lets it grant or revoke only `roles/logging.logWriter`,
+`roles/workflows.invoker` and `roles/eventarc.eventReceiver` — the three
+roles the resource modules bind. Any other project-IAM change is denied and
+needs a human admin.
 
 The plan identity has **read-only** access to Terraform state, deliberately. If
 it could write there, untrusted PR code could overwrite the state file and the
@@ -225,18 +269,39 @@ layer**: only a job declaring `environment: production` can mint that token, and
 no other `main`-triggered workflow can.
 
 **If you don't create the environment, GitHub auto-creates it on first use with
-no protection and a default policy of "all branches"** — at which point any pull
-request branch can declare `environment: production` and mint the privileged
-token, defeating the plan/apply split entirely. Creating it with a `main`-only
-deployment branch rule is what closes that hole.
+no protection and a default policy of "all branches"** — any pull request
+branch can then declare `environment: production`. The workload identity
+provider guards against exactly that: its `attribute_condition` accepts the
+`production` subject **only from `refs/heads/main`**, so a token minted from a
+PR branch is refused by GCP no matter how the environment is configured. The
+plan/apply split therefore holds even if this step is missed — but the
+*approval* does not: without required reviewers every merge to `main` applies
+immediately. Create the environment, with reviewers and a `main`-only branch
+rule, before you merge anything.
+
+The provider also pins GitHub's numeric `repository_id` when
+`github_repository_id` is set in `terraform.tfvars` (`sbin/bootstrap` fills it
+in if the `gh` CLI is available). A repository *name* can be reused after a
+rename, transfer or deletion; the id cannot.
+
+In BYO mode the pool and its conditions are not managed by this repo, so
+whether the same backstop exists depends on your shared pool — there the
+`main`-only deployment branch rule is the control.
 
 ### Bootstrap note
 
-Neither CI identity holds project-IAM-admin, so any apply that changes
-**project-level IAM** — including granting the plan SA its roles on first run —
-must be run by a principal with `roles/owner` or
+The apply identity can grant only the three runtime roles listed above, so any
+apply that changes **anything in `infrastructure/`** — the CI identities' own
+roles, the workload identity pool and provider, the build service account, the
+audit-log configuration — must be run by a principal with `roles/owner` or
 `roles/resourcemanager.projectIamAdmin`. `sbin/bootstrap` runs that first apply
-as you.
+as you. Day-to-day changes under `functions/`, `cloudruns/`, `workflows/` and
+`pubsubs/` go through CI.
+
+One consequence: the apply identity can create service accounts but not delete
+them (`roles/iam.serviceAccountCreator` only). Removing a resource folder leaves
+its runtime service account for an admin to delete, and that apply fails on the
+service account until one does.
 
 ### Secure defaults
 
@@ -249,6 +314,18 @@ as you.
   instead of tearing down a live service.
 - Functions and Cloud Run services **require authentication** unless you
   explicitly set `allow_unauthenticated: true`.
+- Cloud Function builds run as a dedicated build service account
+  (`cf-template-build`) that can only read the source archive, push the image
+  and write logs — not as the default compute service account, which holds
+  `roles/editor` on most projects.
+- Function source archives never include `.env` files, virtualenvs,
+  `__pycache__` or `.git`.
+- A Cloud Run `image:` you supply yourself must be pinned to a digest or a
+  specific tag; `:latest` and untagged images fail the plan.
+- A workflow's `bucket:` list cannot name the Terraform state or function
+  staging buckets.
+- Secret Manager Data Access audit logs are on, so every read of a secret
+  value is recorded.
 - All buckets are created with public access prevention and uniform
   bucket-level access; the state bucket is versioned and has
   `prevent_destroy`.
@@ -273,6 +350,10 @@ as you.
 
 ## BYO workload identity provider and service account
 
+**This is the default.** Reusing a shared pool means no new federated-auth
+infrastructure in your project; `sbin/bootstrap` asks for the values below and
+writes them for you.
+
 Sentry employees can create a service account in
 [security-as-code](https://github.com/getsentry/security-as-code) and grant it
 access to the existing workload identity pool instead of creating a new one.
@@ -281,20 +362,24 @@ Create it in
 and grant it access to your repo
 ([example](https://github.com/getsentry/security-as-code/blob/beed2427d34b22edb44dfad2a822389b4a6c352c/iac-security/env/prod/terraform.tfvars#L184-L190)).
 
-Then:
+Then run `sbin/bootstrap` and give it that account, the shared pool's provider
+path, and a read-only plan account. It sets `deploy_sa_email` in
+`terraform.tfvars` and the `workload_identity_provider` / `service_account`
+inputs in both workflows.
 
-- set `deploy_sa_email` in `terraform.tfvars` to that account
-- update the `workload_identity_provider` and `service_account` in both
-  `.github/workflows/terraform-plan.yaml` and
-  `.github/workflows/terraform-apply.yaml`
+The deploy account still receives this template's apply roles (see
+[infrastructure/permissions.tf](infrastructure/permissions.tf)) on the first,
+admin-run apply.
 
 > **BYO mode and the plan/apply split:** when `deploy_sa_email` is set this repo
 > does **not** create the two accounts — you bring one. To keep the same
 > least-privilege benefit, create a separate read-only account for the plan
 > workflow and a privileged one (pinned to the `production` environment subject)
-> for apply, then point each workflow at the matching account. `sbin/bootstrap`
-> will fill in the provider and apply account but warns that the plan account
-> is yours to set.
+> for apply, then point each workflow at the matching account. Give the plan
+> account the same metadata-only access `gha-cf-tf-plan` gets here (see
+> [infrastructure/permissions.tf](infrastructure/permissions.tf)) rather than
+> `roles/viewer`. `sbin/bootstrap` refuses to use the deploy account for plan,
+> and warns if you leave the plan account unset.
 
 For local runs against a security-as-code terraformer account,
 `eval "$(sbin/sac-terraform-auth ...)"` resolves the account with

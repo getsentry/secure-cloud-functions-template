@@ -29,6 +29,12 @@ variable "github_repository" {
   description = "GitHub repository in 'owner/repo' form that is allowed to authenticate via workload identity"
 }
 
+variable "github_repository_id" {
+  type        = string
+  description = "GitHub's immutable numeric id for github_repository. When set, the workload identity provider also requires it, so a renamed or re-registered repository name cannot authenticate."
+  default     = null
+}
+
 variable "owner" {
   type        = string
   description = "The owner of the project, used for tagging resources and future ownership tracking"

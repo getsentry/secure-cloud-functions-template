@@ -65,6 +65,17 @@ variable "github_repository" {
   }
 }
 
+variable "github_repository_id" {
+  type        = string
+  description = "GitHub's immutable numeric id for github_repository (`gh api repos/<owner>/<repo> --jq .id`). Optional but recommended: when set, workload identity also requires it, so a renamed, transferred or re-registered repository name cannot authenticate. `sbin/bootstrap` fills it in when the `gh` CLI is available. Ignored in BYO mode."
+  default     = null
+
+  validation {
+    condition     = var.github_repository_id == null || can(regex("^[0-9]+$", var.github_repository_id))
+    error_message = "github_repository_id must be the numeric repository id, e.g. \"123456789\", or null."
+  }
+}
+
 variable "owner" {
   type        = string
   description = "Owning team, applied as the `owner` label on every resource. Must be a valid GCP label value."
@@ -77,7 +88,7 @@ variable "owner" {
 
 variable "deploy_sa_email" {
   type        = string
-  description = "Bring-your-own service account for `terraform apply`. Leave null to have this template create its own workload identity pool and service accounts. See README."
+  description = "Service account `terraform apply` runs as. Set this to an account that already has access to an existing shared workload identity pool (the default, see README \"BYO workload identity\"). null makes this template create its own pool, provider and service accounts -- only for projects that genuinely cannot use a shared pool."
   default     = null
 }
 
